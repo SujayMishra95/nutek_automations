@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import socket
 import sys
+import tempfile
 import webbrowser
 from pathlib import Path
 from threading import Timer
@@ -14,6 +16,7 @@ matplotlib.use("Agg")
 import matplotlib.backends.backend_pdf  # noqa: F401  (makes PyInstaller bundle the PDF backend)
 import matplotlib.pyplot as plt
 from ezdxf import bbox
+from ezdxf.tools.text import estimate_mtext_extents
 from ezdxf.addons.drawing import Frontend, RenderContext
 from ezdxf.addons.drawing.config import (
     BackgroundPolicy,
@@ -40,7 +43,11 @@ if getattr(sys, "frozen", False) and not TEMPLATE_DIR.exists():
 CONFIG_DIR = APPLICATION_DIR / "template_configs"
 if getattr(sys, "frozen", False) and not CONFIG_DIR.exists():
     CONFIG_DIR = BUNDLE_DIR / "template_configs"
-OUTPUT_DIR = APPLICATION_DIR / "generated"
+if getattr(sys, "frozen", False):
+    # Next to the EXE may be read-only or synced by OneDrive, so use a per-user folder.
+    OUTPUT_DIR = Path(os.environ.get("LOCALAPPDATA", tempfile.gettempdir())) / "NuTeckDrawingGenerator" / "generated"
+else:
+    OUTPUT_DIR = APPLICATION_DIR / "generated"
 
 SUPPORTED_TEMPLATE_EXTENSIONS = {".dxf"}
 
@@ -156,8 +163,25 @@ def drawing_frame(modelspace) -> tuple[float, float, float, float]:
     return extents.extmin.x, extents.extmin.y, extents.extmax.x, extents.extmax.y
 
 
+def prevent_mtext_wrapping(modelspace) -> None:
+    # Multiline text without a fixed width is meant to stay on one line, but the
+    # renderer sizes its box from a default font. Our substitute font for the
+    # template's SHX fonts is wider, so the last word wraps and collides with borders.
+    for mtext in modelspace.query("MTEXT"):
+        if mtext.has_columns or mtext.dxf.get("width", 0.0) > 1e-6:
+            continue
+        estimated_width, _ = estimate_mtext_extents(mtext)
+        mtext.dxf.width = max(estimated_width * 4, mtext.dxf.char_height * 20)
+        attachment = mtext.dxf.attachment_point
+        if attachment in (2, 5, 8):
+            mtext.text = r"\pxqc;" + mtext.text
+        elif attachment in (3, 6, 9):
+            mtext.text = r"\pxqr;" + mtext.text
+
+
 def export_pdf(document, destination: Path) -> None:
     modelspace = document.modelspace()
+    prevent_mtext_wrapping(modelspace)
     x_min, y_min, x_max, y_max = drawing_frame(modelspace)
     width = max(x_max - x_min, 1.0)
     height = max(y_max - y_min, 1.0)
@@ -226,6 +250,21 @@ def generate_modified_document(source: Path, fields: dict, replacements: dict) -
     return document, changed
 
 
+def available_destination(path: Path) -> Path:
+    # A previous file may be open in a viewer or locked by a sync client;
+    # fall back to a numbered name instead of failing.
+    candidate = path
+    counter = 1
+    while True:
+        try:
+            if candidate.exists():
+                candidate.unlink()
+            return candidate
+        except OSError:
+            counter += 1
+            candidate = path.with_name(f"{path.stem} ({counter}){path.suffix}")
+
+
 @app.get("/api/templates")
 def api_templates():
     return jsonify(template_catalog())
@@ -273,7 +312,7 @@ def api_generate():
         safe_name += output_extension
 
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    destination = OUTPUT_DIR / safe_name
+    destination = available_destination(OUTPUT_DIR / safe_name)
     config = load_template_config(template_id)
     replacements = config.get("replacements", {})
     if not isinstance(replacements, dict):

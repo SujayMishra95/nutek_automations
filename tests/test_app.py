@@ -59,6 +59,22 @@ def test_generate_endpoint_modifies_copy(tmp_path, monkeypatch):
     assert any("TEST-100" in text for text in texts)
 
 
+def test_available_destination_avoids_locked_file(tmp_path, monkeypatch):
+    locked = tmp_path / "drawing.pdf"
+    locked.write_bytes(b"%PDF")
+    original_unlink = Path.unlink
+
+    def fake_unlink(self, *args, **kwargs):
+        if self == locked:
+            raise PermissionError(13, "Permission denied")
+        return original_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", fake_unlink)
+
+    assert app_module.available_destination(locked) == tmp_path / "drawing (2).pdf"
+    assert app_module.available_destination(tmp_path / "other.pdf") == tmp_path / "other.pdf"
+
+
 def test_generate_endpoint_creates_pdf(tmp_path, monkeypatch):
     source = app_module.template_catalog()[0]
     output_dir = tmp_path / "generated"
