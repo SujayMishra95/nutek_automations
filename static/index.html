@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Nu-Teck Drawing Generator</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <main class="shell">
+    <header>
+      <p class="eyebrow">NU-TECK COUPLINGS PVT. LTD.</p>
+      <h1>Drawing Generator</h1>
+      <p class="subtitle">Select a master template, enter the drawing details, and generate a print-ready drawing.</p>
+    </header>
+
+    <section class="card">
+      <div class="section-heading">
+        <span class="step">1</span>
+        <div>
+          <h2>Template</h2>
+          <p>Choose from the available master drawings.</p>
+        </div>
+      </div>
+      <label for="template">Master template</label>
+      <select id="template" required>
+        <option value="">Loading templates...</option>
+      </select>
+      <p id="template-status" class="status"></p>
+    </section>
+
+    <section class="card">
+      <div class="section-heading">
+        <span class="step">2</span>
+        <div>
+          <h2>Drawing Details</h2>
+          <p>Values will replace matching text in the selected template.</p>
+        </div>
+      </div>
+      <div id="fields" class="fields"></div>
+    </section>
+
+    <section class="card">
+      <div class="section-heading">
+        <span class="step">3</span>
+        <div>
+          <h2>Output</h2>
+          <p>Create the generated drawing file.</p>
+        </div>
+      </div>
+      <label for="output-name">Output file name</label>
+      <input id="output-name" type="text" placeholder="GC-105 Project Drawing">
+      <label for="output-format" class="format-label">Output format</label>
+      <select id="output-format">
+        <option value="pdf" selected>PDF - Print-ready drawing</option>
+        <option value="dxf">DXF - Editable CAD file</option>
+      </select>
+      <button id="generate" type="button">Generate Drawing</button>
+      <p id="message" class="status" role="alert"></p>
+      <a id="download" class="download hidden" href="#">Download generated DXF</a>
+    </section>
+  </main>
+  <script src="/static/app.js"></script>
+</body>
+</html>
