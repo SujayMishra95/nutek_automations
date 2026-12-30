@@ -11,11 +11,18 @@ from threading import Timer
 import ezdxf
 import matplotlib
 matplotlib.use("Agg")
+import matplotlib.backends.backend_pdf  # noqa: F401  (makes PyInstaller bundle the PDF backend)
 import matplotlib.pyplot as plt
-from ezdxf.addons.drawing import Frontend, RenderContext
-from ezdxf.addons.drawing.matplotlib import MatplotlibBackend
 from ezdxf import bbox
-from matplotlib.backends.backend_pdf import PdfPages
+from ezdxf.addons.drawing import Frontend, RenderContext
+from ezdxf.addons.drawing.config import (
+    BackgroundPolicy,
+    ColorPolicy,
+    Configuration,
+    HatchPolicy,
+    LineweightPolicy,
+)
+from ezdxf.addons.drawing.matplotlib import MatplotlibBackend
 from flask import Flask, jsonify, request, send_file
 
 
@@ -136,86 +143,49 @@ def replace_exact_text(text: str, value: str) -> str:
     return value
 
 
-def modify_dxf(source: Path, destination: Path, fields: dict, replacements: dict) -> int:
-    document = ezdxf.readfile(str(source))
-    modelspace = document.modelspace()
-    changed = 0
+PAGE_LONG_SIDE_INCHES = 16.535  # A3 long side (420 mm)
+TEXT_LIKE_ENTITIES = {"TEXT", "MTEXT", "DIMENSION", "LEADER", "HATCH"}
 
-    for entity in modelspace.query("TEXT MTEXT"):
-        original = entity_text(entity)
-        plain = strip_dxf_formatting(original).strip()
-        replacement = None
 
-        for old_value, new_value in replacements.items():
-            if plain == old_value or plain.startswith(old_value):
-                replacement = new_value
-                break
-
-        if replacement is None:
-            for field in DEFAULT_FIELDS:
-                key = field["key"]
-                value = str(fields.get(key, "")).strip()
-                if not value:
-                    continue
-
-                prefix = field.get("prefix")
-                if prefix and plain.upper().startswith(prefix.upper()):
-                    replacement = replace_prefix_text(original, prefix, value)
-                    break
-
-                if plain.upper() == str(field.get("default", "")).upper():
-                    replacement = replace_exact_text(original, value)
-                    break
-
-        if replacement is not None and replacement != original:
-            set_entity_text(entity, replacement)
-            changed += 1
-
-    document.saveas(destination)
-    return changed
+def drawing_frame(modelspace) -> tuple[float, float, float, float]:
+    # Text extents are only estimates, so the sheet border is sized from geometry.
+    geometry = [entity for entity in modelspace if entity.dxftype() not in TEXT_LIKE_ENTITIES]
+    extents = bbox.extents(geometry)
+    if not extents.has_data:
+        extents = bbox.extents(modelspace)
+    return extents.extmin.x, extents.extmin.y, extents.extmax.x, extents.extmax.y
 
 
 def export_pdf(document, destination: Path) -> None:
-    page = bbox.extents(document.modelspace())
-    if page.has_data:
-        xmin, ymin, zmin = page.extmin
-        xmax, ymax, zmax = page.extmax
-        width = max(float(xmax - xmin), 1.0)
-        height = max(float(ymax - ymin), 1.0)
-    else:
-        width, height = 841.0, 594.0
+    modelspace = document.modelspace()
+    x_min, y_min, x_max, y_max = drawing_frame(modelspace)
+    width = max(x_max - x_min, 1.0)
+    height = max(y_max - y_min, 1.0)
 
-    figure_width = 11.69
-    figure_height = 8.27
-    if height > width:
-        figure_width, figure_height = figure_height, figure_width
-
-    figure, axis = plt.subplots(
-        figsize=(figure_width, figure_height),
-        dpi=150,
-        constrained_layout=False,
-    )
+    scale = PAGE_LONG_SIDE_INCHES / max(width, height)
+    figure = plt.figure(figsize=(width * scale, height * scale), dpi=100)
     figure.patch.set_facecolor("white")
-    axis.set_aspect("equal")
-    axis.axis("off")
+    axis = figure.add_axes([0, 0, 1, 1])
+    axis.set_axis_off()
 
-    context = RenderContext(document)
-    backend = MatplotlibBackend(axis)
-    Frontend(context, backend).draw_layout(document.modelspace(), finalize=True)
+    # AutoCAD colour 7 is white on a dark screen; print it black on white paper.
+    config = Configuration(
+        background_policy=BackgroundPolicy.WHITE,
+        color_policy=ColorPolicy.BLACK,
+        lineweight_policy=LineweightPolicy.ABSOLUTE,
+        hatch_policy=HatchPolicy.SHOW_APPROXIMATE_PATTERN,
+        min_lineweight=0.18,
+    )
+    backend = MatplotlibBackend(axis, adjust_figure=False)
+    Frontend(RenderContext(document), backend, config=config).draw_layout(modelspace, finalize=True)
+    axis.set_xlim(x_min, x_max)
+    axis.set_ylim(y_min, y_max)
+    axis.set_aspect("equal", adjustable="box")
 
-    axis.autoscale_view()
-    axis.margins(0.02)
-    axis.set_title("")
-
-    with PdfPages(destination) as pdf:
-        pdf.savefig(
-            figure,
-            dpi=300,
-            bbox_inches="tight",
-            pad_inches=0.08,
-            facecolor="white",
-        )
-    plt.close(figure)
+    try:
+        figure.savefig(destination, format="pdf", facecolor="white")
+    finally:
+        plt.close(figure)
 
 
 def generate_modified_document(source: Path, fields: dict, replacements: dict) -> tuple[ezdxf.document.Drawing, int]:
